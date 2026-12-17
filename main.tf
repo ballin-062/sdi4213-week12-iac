@@ -34,17 +34,66 @@ resource "docker_container" "web" {
   restart = "unless-stopped"
 }
 
-# ---------- WEEK 12 TODO (Milestone 6) ----------
-# Extend this configuration with:
-# 1. docker_volume.postgres_data
-# 2. docker_image.postgres using postgres:18.6-alpine
-# 3. docker_container.db attached to docker_network.lab
-#    - POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD from variables
-#    - mount docker_volume.postgres_data at /var/lib/postgresql/data
-# 4. docker_image.adminer using adminer:5.5.1
-# 5. docker_container.adminer attached to docker_network.lab
-#    - publish internal port 8080 to var.adminer_port
-#    - set ADMINER_DEFAULT_SERVER to the database container name
-#
-# See docs/resource_hints.md for field-level hints. Do not copy real secrets
-# into any committed .tf file.
+# ---------- Data tier: PostgreSQL with a named volume ----------
+# The volume is its own resource, so its lifecycle is independent of the
+# container: removing or recreating the db container does not delete the data.
+resource "docker_volume" "postgres_data" {
+  name = "${local.prefix}-pgdata"
+}
+
+resource "docker_image" "postgres" {
+  name         = "postgres:18.6-alpine"
+  keep_locally = true
+}
+
+resource "docker_container" "db" {
+  name  = "${local.prefix}-db"
+  image = docker_image.postgres.image_id
+
+  env = [
+    "POSTGRES_DB=${var.postgres_db}",
+    "POSTGRES_USER=${var.postgres_user}",
+    "POSTGRES_PASSWORD=${var.postgres_password}",
+  ]
+
+  networks_advanced {
+    name = docker_network.lab.name
+  }
+
+  # PostgreSQL 18+ images store data in /var/lib/postgresql/18/docker and refuse
+  # to start if a volume is mounted at the old /var/lib/postgresql/data path, so
+  # the volume is mounted at the parent directory instead.
+  volumes {
+    volume_name    = docker_volume.postgres_data.name
+    container_path = "/var/lib/postgresql"
+  }
+
+  # No host port is published: only Adminer, on the same network, reaches the DB.
+  restart = "unless-stopped"
+}
+
+# ---------- Admin UI: Adminer ----------
+resource "docker_image" "adminer" {
+  name         = "adminer:5.5.1"
+  keep_locally = true
+}
+
+resource "docker_container" "adminer" {
+  name  = "${local.prefix}-adminer"
+  image = docker_image.adminer.image_id
+
+  env = [
+    "ADMINER_DEFAULT_SERVER=${docker_container.db.name}",
+  ]
+
+  ports {
+    internal = 8080
+    external = var.adminer_port
+  }
+
+  networks_advanced {
+    name = docker_network.lab.name
+  }
+
+  restart = "unless-stopped"
+}
